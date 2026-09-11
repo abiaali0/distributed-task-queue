@@ -1,0 +1,31 @@
+name: CI
+on: [push, pull_request]
+
+jobs:
+  test-and-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+      - name: Unit tests
+        env:
+          DATABASE_URL: sqlite:///./test_task_queue.db
+        run: pytest -q
+      - name: Validate Compose file
+        run: docker compose config
+      - name: Start full stack
+        run: docker compose up -d --build
+      - name: Smoke test API
+        run: |
+          for i in {1..30}; do
+            if curl --fail --silent http://localhost:8000/health | grep -q 'ok'; then exit 0; fi
+            sleep 2
+          done
+          docker compose logs
+          exit 1
+      - name: Tear down
+        if: always()
+        run: docker compose down -v
