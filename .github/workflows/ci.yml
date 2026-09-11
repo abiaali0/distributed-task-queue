@@ -18,10 +18,30 @@ jobs:
         run: docker compose config
       - name: Start full stack
         run: docker compose up -d --build
-      - name: Smoke test API
+      - name: Verify API, queue, worker, and persistence
         run: |
           for i in {1..30}; do
-            if curl --fail --silent http://localhost:8000/health | grep -q 'ok'; then exit 0; fi
+            if curl --fail --silent http://localhost:8000/health | grep -q 'ok'; then break; fi
+            sleep 2
+          done
+          curl --fail --silent http://localhost:8000/health | grep -q 'ok'
+
+          JOB=$(curl --fail --silent -X POST http://localhost:8000/jobs \
+            -H 'Content-Type: application/json' \
+            -d '{"values":[10,20,30,40],"simulate_failure":false}')
+          JOB_ID=$(python -c 'import json,sys; print(json.load(sys.stdin)["id"])' <<< "$JOB")
+
+          for i in {1..30}; do
+            RESULT=$(curl --fail --silent "http://localhost:8000/jobs/$JOB_ID")
+            STATUS=$(python -c 'import json,sys; print(json.load(sys.stdin)["status"])' <<< "$RESULT")
+            if [ "$STATUS" = "completed" ]; then
+              python -c 'import json,sys; data=json.load(sys.stdin); assert data["result"]["count"] == 4; assert data["result"]["sum"] == 100; assert data["result"]["average"] == 25' <<< "$RESULT"
+              exit 0
+            fi
+            if [ "$STATUS" = "failed" ]; then
+              echo "$RESULT"
+              exit 1
+            fi
             sleep 2
           done
           docker compose logs
