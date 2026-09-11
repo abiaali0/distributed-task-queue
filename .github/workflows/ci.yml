@@ -18,7 +18,7 @@ jobs:
         run: docker compose config
       - name: Start full stack
         run: docker compose up -d --build
-      - name: Verify API, queue, worker, and persistence
+      - name: Verify API, queue, worker, retries, and persistence
         run: |
           for i in {1..30}; do
             if curl --fail --silent http://localhost:8000/health | grep -q 'ok'; then break; fi
@@ -36,12 +36,26 @@ jobs:
             STATUS=$(python -c 'import json,sys; print(json.load(sys.stdin)["status"])' <<< "$RESULT")
             if [ "$STATUS" = "completed" ]; then
               python -c 'import json,sys; data=json.load(sys.stdin); assert data["result"]["count"] == 4; assert data["result"]["sum"] == 100; assert data["result"]["average"] == 25' <<< "$RESULT"
+              break
+            fi
+            if [ "$STATUS" = "failed" ]; then echo "$RESULT"; exit 1; fi
+            sleep 2
+          done
+          test "$STATUS" = "completed"
+
+          RETRY_JOB=$(curl --fail --silent -X POST http://localhost:8000/jobs \
+            -H 'Content-Type: application/json' \
+            -d '{"values":[2,4,6],"simulate_failure":true}')
+          RETRY_ID=$(python -c 'import json,sys; print(json.load(sys.stdin)["id"])' <<< "$RETRY_JOB")
+
+          for i in {1..45}; do
+            RETRY_RESULT=$(curl --fail --silent "http://localhost:8000/jobs/$RETRY_ID")
+            RETRY_STATUS=$(python -c 'import json,sys; print(json.load(sys.stdin)["status"])' <<< "$RETRY_RESULT")
+            if [ "$RETRY_STATUS" = "completed" ]; then
+              python -c 'import json,sys; data=json.load(sys.stdin); assert data["result"]["count"] == 3; assert data["result"]["sum"] == 12; assert data["result"]["average"] == 4' <<< "$RETRY_RESULT"
               exit 0
             fi
-            if [ "$STATUS" = "failed" ]; then
-              echo "$RESULT"
-              exit 1
-            fi
+            if [ "$RETRY_STATUS" = "failed" ]; then echo "$RETRY_RESULT"; exit 1; fi
             sleep 2
           done
           docker compose logs
